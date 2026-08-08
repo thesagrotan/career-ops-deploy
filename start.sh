@@ -89,7 +89,9 @@ else
 fi
 if [ "$INSTALLED" != "$OPENCODE_VERSION_PIN" ]; then
   log "aligning playwright-core to $OPENCODE_VERSION_PIN (was $INSTALLED) ..."
-  npm install --no-save --no-audit --no-fund "playwright-core@$OPENCODE_VERSION_PIN"
+  # keep devDependencies: this reconcile would otherwise prune the dev tree
+  # (NODE_ENV=production), removing e.g. @tailwindcss/postcss needed by next build.
+  npm install --no-save --no-audit --no-fund --include=dev "playwright-core@$OPENCODE_VERSION_PIN"
 fi
 
 # ---- 3. production build of the web UI (once; marker = .next/BUILD_ID) ------
