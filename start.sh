@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# career-ops + opencode single-container supervisor.
+#
+# Service 1: career-ops web UI  -> port 4317 (env: UI_PORT)
+# Service 2: opencode web       -> port 4096 (env: OPENCODE_PORT)
+#
+# Both operate on the SAME persistent workspace (/data/career-ops), so CVs,
+# data, reports and opencode's auth/sessions survive container redeploys.
+
+set -euo pipefail
+
+# ---- configuration (all overridable via Coolify env vars) -------------------
+export WORKSPACE="${CAREER_OPS_WORKSPACE:-/data/career-ops}"
+export CAREER_OPS_REPO="${CAREER_OPS_REPO:-https://github.com/santifer/career-ops.git}"
+export CAREER_OPS_BRANCH="${CAREER_OPS_BRANCH:-main}"
+export HOST="${HOST:-0.0.0.0}"
+export UI_PORT="${UI_PORT:-4317}"
+export OPENCODE_PORT="${OPENCODE_PORT:-4096}"
+export OPENCODE_VERSION_PIN="1.62.1"  # must match the base image's Chromium
+
+# opencode state (auth.json, sessions, logs) -> volume, so API keys/sessions
+# are not lost on redeploy. Honors XDG_*_HOME (see @opencode/core global.ts).
+export XDG_DATA_HOME="${XDG_DATA_HOME:-$WORKSPACE/.xdg/data}"
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$WORKSPACE/.xdg/config}"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$WORKSPACE/.xdg/cache}"
+export XDG_STATE_HOME="${XDG_STATE_HOME:-$WORKSPACE/.xdg/state}"
+
+export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-/ms-playwright}"
+export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+export NO_OPEN=1
+export OPENCODE_DISABLE_AUTOUPDATE=1
+
+log() { printf '[career-ops] %s %s\n' "$(date -u +%FT%TZ)" "$*"; }
+die() { log "ERROR: $*"; exit 1; }
+
+# npm install only when node_modules is missing or the lockfile is newer than
+# the installed tree (keeps boots fast; set FORCE_NPM_INSTALL=1 to bypass).
+reinstall_needed() {
+  [ "${FORCE_NPM_INSTALL:-0}" = "1" ] && return 0
+  [ ! -f node_modules/.package-lock.json ] && return 0
+  [ "$1" -nt node_modules/.package-lock.json ] && return 0
+  [ "$2" -nt node_modules/.package-lock.json ] && return 0
+  return 1
+}
+
+# ---- 1. provision the persistent workspace --------------------------------
+mkdir -p "$WORKSPACE"
+cd "$WORKSPACE"
+
+if [ ! -d .git ]; then
+  log "cloning career-ops ($CAREER_OPS_BRANCH) into $WORKSPACE ..."
+  git clone --depth 1 --branch "$CAREER_OPS_BRANCH" "$CAREER_OPS_REPO" .
+  [ -f package.json ] || die "clone failed: no package.json in $WORKSPACE"
+else
+  if [ "${AUTO_UPDATE:-1}" = "1" ]; then
+    log "auto-updating checkout (git pull --ff-only origin $CAREER_OPS_BRANCH) ..."
+    git fetch --prune origin "$CAREER_OPS_BRANCH" 2>/dev/null || true
+    git pull --ff-only origin "$CAREER_OPS_BRANCH" 2>/dev/null \
+      || log "WARN: git pull skipped (uncommitted local changes?)"
+  else
+    log "AUTO_UPDATE=0 — skipping git pull"
+  fi
+fi
+
+[ -f web/package.json ] || die "web/package.json not found — is CAREER_OPS_REPO the web-enabled checkout?"
+
+# ---- 2. npm install (ARM: compiles native modules for the Ampere CPU) -------
+if reinstall_needed package.json package-lock.json; then
+  log "npm install (core) ..."
+  npm install --no-audit --no-fund
+else
+  log "core node_modules up to date — skipping npm install"
+fi
+
+cd "$WORKSPACE/web"
+if reinstall_needed package.json package-lock.json; then
+  log "npm install (web) ..."
+  npm install --no-audit --no-fund
+fi
+
+# Align playwright-core to the Chromium revision shipped in the base image
+# (1.62.1), without touching tracked package.json/lockfile.
+if [ -d node_modules/playwright-core ]; then
+  INSTALLED=$(node -p "require('./node_modules/playwright-core/package.json').version" 2>/dev/null || echo none)
+else
+  INSTALLED=none
+fi
+if [ "$INSTALLED" != "$OPENCODE_VERSION_PIN" ]; then
+  log "aligning playwright-core to $OPENCODE_VERSION_PIN (was $INSTALLED) ..."
+  npm install --no-save --no-audit --no-fund "playwright-core@$OPENCODE_VERSION_PIN"
+fi
+
+# ---- 3. production build of the web UI (once; marker = .next/BUILD_ID) ------
+if [ "${BUILD_ALWAYS:-0}" = "1" ] || [ ! -f .next/BUILD_ID ]; then
+  log "next build (first boot takes a few minutes) ..."
+  npm run build
+else
+  log "web build present — skipping (set BUILD_ALWAYS=1 to force)"
+fi
+cd "$WORKSPACE"
+
+# ---- 4. git identity (opencode + career-ops scripts commit in the workspace) -
+git config --global user.name  "${GIT_NAME:-Career-Ops Bot}"
+git config --global user.email "${GIT_EMAIL:-opencode@career-ops.local}"
+
+# ---- 5. launch both services ----------------------------------------------
+log "starting opencode on ${HOST}:${OPENCODE_PORT} (workspace $WORKSPACE) ..."
+opencode serve --port "$OPENCODE_PORT" --hostname "$HOST" &
+OPENCODE_PID=$!
+
+log "starting career-ops web on ${HOST}:${UI_PORT} ..."
+( cd "$WORKSPACE/web" && exec npm run start -- -p "$UI_PORT" -H "$HOST" ) &
+WEB_PID=$!
+
+log "services up: career web = http://${HOST}:${UI_PORT}  opencode = http://${HOST}:${OPENCODE_PORT}"
+
+forward() { kill -TERM "$OPENCODE_PID" "$WEB_PID" 2>/dev/null || true; }
+trap forward TERM INT
+
+# Portable supervision: block until one of the services exits, then tear down
+# the other and exit so the orchestrator (Coolify/tini) restarts the container.
+STATUS=0
+while kill -0 "$OPENCODE_PID" 2>/dev/null && kill -0 "$WEB_PID" 2>/dev/null; do
+  sleep 1
+done
+if ! kill -0 "$OPENCODE_PID" 2>/dev/null; then wait "$OPENCODE_PID" 2>/dev/null || STATUS=$?; fi
+if ! kill -0 "$WEB_PID" 2>/dev/null; then wait "$WEB_PID" 2>/dev/null || STATUS=$?; fi
+log "a service exited (status=$STATUS) — stopping the other and exiting for restart"
+kill -TERM "$OPENCODE_PID" "$WEB_PID" 2>/dev/null || true
+sleep 1
+kill -KILL "$OPENCODE_PID" "$WEB_PID" 2>/dev/null || true
+exit "$STATUS"
