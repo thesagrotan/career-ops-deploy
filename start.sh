@@ -75,7 +75,9 @@ fi
 cd "$WORKSPACE/web"
 if reinstall_needed package.json package-lock.json; then
   log "npm install (web) ..."
-  npm install --no-audit --no-fund
+  # NODE_ENV=production is set image-wide; next build needs devDependencies
+  # (e.g. @tailwindcss/postcss), so install them explicitly.
+  npm install --no-audit --no-fund --include=dev
 fi
 
 # Align playwright-core to the Chromium revision shipped in the base image
