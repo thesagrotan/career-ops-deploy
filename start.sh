@@ -108,8 +108,11 @@ git config --global user.name  "${GIT_NAME:-Career-Ops Bot}"
 git config --global user.email "${GIT_EMAIL:-opencode@career-ops.local}"
 
 # ---- 5. launch both services ----------------------------------------------
+# OPENCODE_TEST_HOME points opencode web's folder picker (and `~` expansion)
+# at the workspace. Without it the picker starts at the root user's /home and
+# name search is scoped there, so /data/career-ops can't be selected.
 log "starting opencode on ${HOST}:${OPENCODE_PORT} (workspace $WORKSPACE) ..."
-opencode serve --port "$OPENCODE_PORT" --hostname "$HOST" &
+OPENCODE_TEST_HOME="$WORKSPACE" opencode serve --port "$OPENCODE_PORT" --hostname "$HOST" &
 OPENCODE_PID=$!
 
 log "starting career-ops web on ${HOST}:${UI_PORT} ..."
