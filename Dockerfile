@@ -11,7 +11,11 @@ ARG PLAYWRIGHT_IMAGE=mcr.microsoft.com/playwright:v1.62.1-jammy
 FROM ${PLAYWRIGHT_IMAGE}
 
 # Version of the opencode-ai npm wrapper (downloads the linux-arm64 binary).
-ARG OPENCODE_VERSION=latest
+# PINNED to 1.15.3: 1.16.0+ broke the web UI's "Add project" folder picker
+# (its directory search returns files, so the workspace folder can't be
+# selected). Override with --build-arg OPENCODE_VERSION if you need a newer
+# one; verify the picker still works before shipping.
+ARG OPENCODE_VERSION=1.15.3
 
 ENV DEBIAN_FRONTEND=noninteractive \
     NODE_ENV=production \

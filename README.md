@@ -28,6 +28,13 @@ These are intentional and verified against the code:
    folder picker lists the workspace folder instead of starting in the empty
    root user's `/root` home, where name search was scoped and the workspace
    folder could not be selected ("No folders found").
+5. **`opencode-ai` is pinned to `1.15.3`.** Versions `1.16.0` through `1.18.15`
+   broke the web UI's "Add project" folder picker: its directory search calls
+   `/find/file?dirs=true` (dropping `type=directory`), which those servers
+   resolve to a file search, so the picker shows files instead of folders and
+   the workspace folder can't be selected. `1.15.3` is the last version where
+   the picker works. Override with `--build-arg OPENCODE_VERSION` if you need
+   newer, but verify the picker still works first.
 
 ## Repository layout
 
