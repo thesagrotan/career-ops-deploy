@@ -107,11 +107,72 @@ cd "$WORKSPACE"
 git config --global user.name  "${GIT_NAME:-Career-Ops Bot}"
 git config --global user.email "${GIT_EMAIL:-opencode@career-ops.local}"
 
-# ---- 5. launch both services ----------------------------------------------
+# ---- 5. opencode state guard ----------------------------------------------
+# opencode's SQLite schema is NOT backward-compatible: a DB written by a newer
+# opencode (e.g. 1.18.x) crashes an older pinned one (1.15.x) with DrizzleError
+# ("table project already exists"), turning every instance-routed endpoint
+# (/path /project /provider) into a 500 and breaking the web folder picker.
+# This guard backs up and resets the DB whenever the version that wrote it
+# differs from the installed pin, so the pinned version always boots against
+# its own schema. API keys (auth.json, XDG_CONFIG_HOME) are preserved; only
+# sessions/project state in the DB are lost on a reset.
+OC_STATE_DIR="${XDG_DATA_HOME}/opencode"
+OC_DB="${OC_STATE_DIR}/opencode.db"
+OC_DB_VERSION="${OC_STATE_DIR}/.schema-version"
+
+ensure_opencode_db_schema() {
+  local installed
+  installed="$(opencode --version 2>/dev/null | tr -d '[:space:]')"
+  [ -n "$installed" ] || installed="unknown"
+
+  [ -f "$OC_DB" ] || { log "no existing opencode DB — starting fresh ($installed)"; return 0; }
+
+  local marked
+  marked="$(cat "$OC_DB_VERSION" 2>/dev/null | tr -d '[:space:]' || true)"
+
+  local stale=0
+  if [ -n "$marked" ]; then
+    if [ "$marked" != "$installed" ]; then
+      log "opencode DB written by $marked, pinned to $installed — schema drift, resetting state"
+      stale=1
+    else
+      log "opencode DB schema matches pin ($installed)"
+    fi
+  else
+    # No marker yet (pre-guard DB). Detect a newer-version DB by the presence
+    # of tables/migrations that only newer opencode creates.
+    if grep -aqE "session_input_inbox|session_context_epoch|project_directory" "$OC_DB" 2>/dev/null; then
+      log "opencode DB shows newer-version tables — resetting state"
+      stale=1
+    else
+      log "opencode DB has no version marker but looks compatible — keeping"
+    fi
+  fi
+
+  if [ "$stale" = "1" ]; then
+    local stamp backup
+    stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+    backup="${OC_STATE_DIR}/backup/opencode.db.${stamp}"
+    mkdir -p "$(dirname "$backup")"
+    if cp "$OC_DB" "$backup" 2>/dev/null; then
+      log "backed up stale opencode DB to $backup"
+    else
+      log "WARN: could not back up old opencode DB (continuing)"
+    fi
+    rm -f "$OC_DB" "$OC_DB-wal" "$OC_DB-shm"
+    log "removed stale opencode DB — $installed will create a fresh one"
+  fi
+
+  printf '%s\n' "$installed" > "$OC_DB_VERSION" 2>/dev/null || true
+}
+
+# ---- 6. launch both services ----------------------------------------------
 # OPENCODE_TEST_HOME points opencode web's folder picker (and `~` expansion)
 # at the workspace's parent (e.g. /data for /data/career-ops), so the picker
 # lists the workspace folder itself. Without it the picker starts at the root
 # user's /home and name search is scoped there, so career-ops can't be found.
+ensure_opencode_db_schema
+
 PICKER_HOME="$(dirname "$WORKSPACE")"
 log "starting opencode on ${HOST}:${OPENCODE_PORT} (workspace $WORKSPACE) ..."
 OPENCODE_TEST_HOME="$PICKER_HOME" opencode serve --port "$OPENCODE_PORT" --hostname "$HOST" &
