@@ -23,10 +23,11 @@ These are intentional and verified against the code:
    `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME` (defaulting under
    `/data/career-ops/.xdg`). This persists `auth.json` (your API keys) and
    sessions across redeploys.
-4. **`opencode serve` runs with `OPENCODE_TEST_HOME=$WORKSPACE`** so opencode
-   web's "Add project" folder picker opens directly in `/data/career-ops`.
-   Without it the picker starts at the root user's `/root` home and its name
-   search is scoped there, so the workspace folder could not be selected.
+4. **`opencode serve` runs with `OPENCODE_TEST_HOME=$(dirname "$WORKSPACE")`**
+   (e.g. `/data` for `/data/career-ops`) so opencode web's "Add project"
+   folder picker lists the workspace folder instead of starting in the empty
+   root user's `/root` home, where name search was scoped and the workspace
+   folder could not be selected ("No folders found").
 
 ## Repository layout
 
